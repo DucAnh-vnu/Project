@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
-/*
- * sbpipe - pipe-like character device (/dev/sbpipe0, /dev/sbpipe1)
- *
- * Build switches (for the "test must catch a real bug" requirement):
- *   -DSB_BUG_NOLOCK  write path runs without the lock
- *   -DSB_BUG_SLEEP   write path sleeps (msleep) while holding the lock
- */
 #include <linux/module.h>
 #include <linux/fs.h>
 #include <linux/cdev.h>
@@ -18,7 +10,7 @@
 #include <linux/delay.h>
 
 #define SB_NDEVS      2
-#define SB_MAX_ATOMIC 64   /* writes up to this size are stored in one piece */
+#define SB_MAX_ATOMIC 64   
 
 static unsigned int capacity = 4096;
 module_param(capacity, uint, 0444);
@@ -26,12 +18,12 @@ MODULE_PARM_DESC(capacity, "Ring buffer size in bytes per device (>= 64, default
 
 struct sbpipe_dev {
 	char *buf;
-	size_t head;            /* index of the oldest byte              */
-	size_t count;           /* bytes stored; invariant 0<=count<=cap */
+	size_t head;            
+	size_t count;           
 	size_t capacity;
-	struct mutex lock;      /* protects head, count, nwriters, nopen, buf */
+	struct mutex lock;      
 	wait_queue_head_t rq, wq;
-	int nwriters;           /* open file descriptors with FMODE_WRITE */
+	int nwriters;           
 	int nopen;
 	struct cdev cdev;
 };
@@ -39,15 +31,6 @@ struct sbpipe_dev {
 static struct sbpipe_dev devs[SB_NDEVS];
 static dev_t dev_num;
 static struct class *sb_class;
-
-/* The write path locks through these so the bug builds can disable them. */
-#ifdef SB_BUG_NOLOCK
-#define SB_WLOCK(d)   do { } while (0)
-#define SB_WUNLOCK(d) do { } while (0)
-#else
-#define SB_WLOCK(d)   mutex_lock(&(d)->lock)
-#define SB_WUNLOCK(d) mutex_unlock(&(d)->lock)
-#endif
 
 static inline size_t sb_free(const struct sbpipe_dev *dev)
 {
@@ -84,7 +67,6 @@ static int sb_release(struct inode *inode, struct file *file)
 		dev->nwriters--;
 	mutex_unlock(&dev->lock);
 
-	/* last writer gone -> blocked readers must see EOF */
 	wake_up_interruptible(&dev->rq);
 	wake_up_interruptible(&dev->wq);
 	return 0;
@@ -99,13 +81,13 @@ static ssize_t sb_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos)
 	if (n == 0)
 		return 0;
 
-	for (;;) {
+	while(1) {
 		mutex_lock(&dev->lock);
 
 		if (dev->count > 0)
-			break;                      /* lock still held */
-
-		if (dev->nwriters == 0) {           /* empty + no writers: EOF */
+			break;                   
+  
+		if (dev->nwriters == 0) {           
 			mutex_unlock(&dev->lock);
 			return 0;
 		}
@@ -115,21 +97,20 @@ static ssize_t sb_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos)
 			return -EAGAIN;
 		}
 
-		/* never sleep while holding the lock */
-		mutex_unlock(&dev->lock);
+		
 
-		ret = wait_event_interruptible(dev->rq,
-				READ_ONCE(dev->count) > 0 ||
-				READ_ONCE(dev->nwriters) == 0);
+		mutex_unlock(&dev->lock);
+		 ret = wait_event_interruptible(dev->rq,
+                                READ_ONCE(dev->count) > 0 ||
+                                READ_ONCE(dev->nwriters) == 0);
+
 		if (ret)
-			return ret;                 /* -ERESTARTSYS */
+			return ret;              
 	}
 
-	/* lock held, count > 0 */
 	len = min_t(size_t, n, dev->count);
 	first = min_t(size_t, len, dev->capacity - dev->head);
 
-	/* Copy first, consume afterwards: on -EFAULT the buffer is unchanged. */
 	if (copy_to_user(ubuf, dev->buf + dev->head, first) ||
 	    (len > first && copy_to_user(ubuf + first, dev->buf, len - first))) {
 		mutex_unlock(&dev->lock);
@@ -140,10 +121,9 @@ static ssize_t sb_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos)
 	dev->count -= len;
 	mutex_unlock(&dev->lock);
 
-	wake_up_interruptible(&dev->wq);        /* space was freed */
+	wake_up_interruptible(&dev->wq);        
 	return len;
 }
-
 static ssize_t sb_write(struct file *f, const char __user *ubuf, size_t n, loff_t *pos)
 {
 	struct sbpipe_dev *dev = f->private_data;
@@ -157,40 +137,39 @@ static ssize_t sb_write(struct file *f, const char __user *ubuf, size_t n, loff_
 	len = min_t(size_t, n, SB_MAX_ATOMIC);
 	len = min_t(size_t, len, dev->capacity);
 
-	/* Fault-prone copy done before taking the lock: -EFAULT stores nothing. */
 	if (copy_from_user(tmp, ubuf, len))
 		return -EFAULT;
 
-	for (;;) {
-		SB_WLOCK(dev);
+	while(1) {
+		mutex_lock(&dev->lock);
 
 		if (sb_free(dev) >= len)
 			break;                      /* lock still held */
 
 		if (f->f_flags & O_NONBLOCK) {
-			SB_WUNLOCK(dev);
+			mutex_unlock(&dev->lock);
 			return -EAGAIN;
 		}
 
-		SB_WUNLOCK(dev);
+		mutex_unlock(&dev->lock);
 
-		/* wait until the WHOLE chunk fits, otherwise we would spin */
 		ret = wait_event_interruptible(dev->wq,
 				dev->capacity - READ_ONCE(dev->count) >= len);
 		if (ret)
 			return ret;                 /* -ERESTARTSYS */
 	}
 
-	/* lock held, enough room for all len bytes: one atomic store */
 	tail = (dev->head + dev->count) % dev->capacity;
+
 	first = min_t(size_t, len, dev->capacity - tail);
+
 	memcpy(dev->buf + tail, tmp, first);
+
 	memcpy(dev->buf, tmp + first, len - first);
-#ifdef SB_BUG_SLEEP
-	msleep(1);                                  /* deliberate bug */
-#endif
+
 	dev->count += len;
-	SB_WUNLOCK(dev);
+
+	mutex_unlock(&dev->lock);
 
 	wake_up_interruptible(&dev->rq);            /* data is available */
 	return len;

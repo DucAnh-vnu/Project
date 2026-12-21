@@ -1,5 +1,4 @@
 /*
- * sbpipe_test.c - mỗi hàm test_tXX là một test case, tên theo bảng
  * "Hành vi bắt buộc" / "Tính đúng đắn" / "Cấu trúc" trong đề bài.
  *
  *   T01, T02       read() - có dữ liệu
@@ -15,7 +14,6 @@
  *   T14, T16       Cấu trúc: stream (ESPIPE), hai thiết bị độc lập
  *   T15, T18       nằm trong run_tests.sh: rmmod còn file mở; dmesg không
  *                  có oops/BUG/WARNING
- *
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -30,9 +28,20 @@
 #include <time.h>
 #include <unistd.h>
 
+static int *fails;
+#define FAIL(...) do { printf(__VA_ARGS__); (*fails)++; } while (0)
+
+/* Runs one test and prints a PASS/FAIL line with what was verified. */
+#define RUN(id, call, what) do {                                        \
+	int before = *fails;                                            \
+	call;                                                           \
+	printf("%s  %s  %s\n\n", id, *fails == before ? "PASS" : "FAIL", what); \
+} while (0)
+
 #define DEV0 "/dev/sbpipe0"
 #define DEV1 "/dev/sbpipe1"
 
+/* only needed so a signal can interrupt a sleeping read/write (T11) */
 static void on_usr1(int sig)
 {
 	(void)sig;
@@ -49,16 +58,16 @@ static void test_t01(void)
 	printf("T01  read() - có dữ liệu: byte cũ nhất trước, và xóa chúng khỏi buffer\n");
 	n = write(wr, "0123456789", 10);
 	if (n != 10)
-		printf("T01 FAIL: write 10 returned %d\n", n);
+		FAIL("T01 FAIL: write 10 returned %d\n", n);
 	n = read(rd, b, 4);
 	if (n != 4 || memcmp(b, "0123", 4))
-		printf("T01 FAIL: read 4 returned %d, expected \"0123\"\n", n);
+		FAIL("T01 FAIL: read 4 returned %d, expected \"0123\"\n", n);
 	n = read(rd, b, 100);
 	if (n != 6 || memcmp(b, "456789", 6))
-		printf("T01 FAIL: read 100 returned %d, expected \"456789\"\n", n);
+		FAIL("T01 FAIL: read 100 returned %d, expected \"456789\"\n", n);
 	n = read(rd, b, 10);
 	if (!(n == -1 && errno == EAGAIN))
-		printf("T01 FAIL: buffer should be empty, read returned %d\n", n);
+		FAIL("T01 FAIL: buffer should be empty, read returned %d\n", n);
 	close(rd);
 	close(wr);
 }
@@ -72,14 +81,16 @@ static void test_t02(void)
 	int n;
 
 	printf("T02  read() - có dữ liệu: trả về tối đa số byte yêu cầu\n");
-	memset(b, 'a', 100);
-	write(wr, b, 100);
+	memset(b, 'a', 60);
+	n = write(wr, b, 60);               /* one write is at most 64 bytes */
+	if (n != 60)
+		FAIL("T02 FAIL: write 60 returned %d\n", n);
 	n = read(rd, b, 30);
 	if (n != 30)
-		printf("T02 FAIL: read 30 returned %d\n", n);
+		FAIL("T02 FAIL: read 30 returned %d\n", n);
 	n = read(rd, b, 1000);
-	if (n != 70)
-		printf("T02 FAIL: read 1000 returned %d, expected 70\n", n);
+	if (n != 30)
+		FAIL("T02 FAIL: read 1000 returned %d, expected the remaining 30\n", n);
 	close(rd);
 	close(wr);
 }
@@ -98,12 +109,12 @@ static void test_t03(void)
 		rd = open(DEV0, O_RDONLY);  /* blocking */
 		n = read(rd, b, 16);
 		if (n != 5 || memcmp(b, "hello", 5))
-			printf("T03 FAIL: child read returned %d, expected \"hello\"\n", n);
+			FAIL("T03 FAIL: child read returned %d, expected \"hello\"\n", n);
 		_exit(0);
 	}
 	sleep(1);
 	if (waitpid(pid, NULL, WNOHANG) != 0)
-		printf("T03 FAIL: read returned although the buffer was empty\n");
+		FAIL("T03 FAIL: read returned although the buffer was empty\n");
 	write(wr, "hello", 5);
 	waitpid(pid, NULL, 0);              /* hangs here if it never wakes up */
 	close(wr);
@@ -119,7 +130,7 @@ static void test_t04(void)
 	printf("T04  read() - buffer rỗng, không còn tiến trình ghi nào mở: trả về 0 (hết file)\n");
 	n = read(rd, b, 8);
 	if (n != 0)
-		printf("T04 FAIL: read returned %d, expected 0\n", n);
+		FAIL("T04 FAIL: read returned %d, expected 0\n", n);
 	close(rd);
 }
 
@@ -136,10 +147,10 @@ static void test_t05(void)
 	close(wr);
 	n = read(rd, b, 16);
 	if (n != 3)
-		printf("T05 FAIL: first read returned %d, expected 3\n", n);
+		FAIL("T05 FAIL: first read returned %d, expected 3\n", n);
 	n = read(rd, b, 16);
 	if (n != 0)
-		printf("T05 FAIL: second read returned %d, expected 0\n", n);
+		FAIL("T05 FAIL: second read returned %d, expected 0\n", n);
 	close(rd);
 }
 
@@ -155,10 +166,10 @@ static void test_t06(void)
 	memset(b, 'b', 200);
 	n = write(wr, b, 10);
 	if (n != 10)
-		printf("T06 FAIL: write 10 returned %d\n", n);
+		FAIL("T06 FAIL: write 10 returned %d\n", n);
 	n = write(wr, b, 200);
 	if (n != 64)
-		printf("T06 FAIL: write 200 returned %d, expected 64\n", n);
+		FAIL("T06 FAIL: write 200 returned %d, expected 64\n", n);
 	while (read(rd, b, sizeof b) > 0)   /* empty the buffer */
 		;
 	close(rd);
@@ -184,15 +195,15 @@ static void test_t07(void)
 		memset(b, 'q', 64);
 		n = write(fd, b, 64);
 		if (n != 64)
-			printf("T07 FAIL: child write returned %d, expected 64\n", n);
+			FAIL("T07 FAIL: child write returned %d, expected 64\n", n);
 		_exit(0);
 	}
 	sleep(1);
 	if (waitpid(pid, NULL, WNOHANG) != 0)
-		printf("T07 FAIL: write returned although the buffer was full\n");
+		FAIL("T07 FAIL: write returned although the buffer was full\n");
 	n = read(rd, b, 64);                /* make room */
 	if (n != 64)
-		printf("T07 FAIL: read 64 returned %d\n", n);
+		FAIL("T07 FAIL: read 64 returned %d\n", n);
 	waitpid(pid, NULL, 0);              /* hangs here if it never wakes up */
 	while (read(rd, b, sizeof b) > 0)
 		;
@@ -210,7 +221,7 @@ static void test_t09(void)
 	printf("T09  read() mở với O_NONBLOCK và lẽ ra phải ngủ: trả về -EAGAIN\n");
 	n = read(rd, b, 8);
 	if (!(n == -1 && errno == EAGAIN))
-		printf("T09 FAIL: read returned %d, expected -1 EAGAIN\n", n);
+		FAIL("T09 FAIL: read returned %d, expected -1 EAGAIN\n", n);
 	close(rd);
 	close(wr);
 }
@@ -228,7 +239,7 @@ static void test_t10(void)
 		;
 	n = write(nb, b, 64);               /* hangs here if it sleeps */
 	if (!(n == -1 && errno == EAGAIN))
-		printf("T10 FAIL: write returned %d, expected -1 EAGAIN\n", n);
+		FAIL("T10 FAIL: write returned %d, expected -1 EAGAIN\n", n);
 	close(nb);
 	rd = open(DEV0, O_RDONLY | O_NONBLOCK);
 	while (read(rd, b, sizeof b) > 0)
@@ -255,7 +266,7 @@ static void test_t11(void)
 		rd = open(DEV0, O_RDONLY);
 		n = read(rd, b, 16);
 		if (!(n == -1 && errno == EINTR))
-			printf("T11 FAIL: read returned %d, expected -1 EINTR\n", n);
+			FAIL("T11 FAIL: read returned %d, expected -1 EINTR\n", n);
 		_exit(0);
 	}
 	sleep(1);
@@ -271,7 +282,7 @@ static void test_t11(void)
 		fd = open(DEV0, O_WRONLY);
 		n = write(fd, b, 64);
 		if (!(n == -1 && errno == EINTR))
-			printf("T11 FAIL: write returned %d, expected -1 EINTR\n", n);
+			FAIL("T11 FAIL: write returned %d, expected -1 EINTR\n", n);
 		_exit(0);
 	}
 	sleep(1);
@@ -298,16 +309,16 @@ static void test_t12(void)
 	write(wr, "ABCDEFGHIJ", 10);
 	n = read(rd, bad, 10);
 	if (!(n == -1 && errno == EFAULT))
-		printf("T12 FAIL: read(bad pointer) returned %d, expected -1 EFAULT\n", n);
+		FAIL("T12 FAIL: read(bad pointer) returned %d, expected -1 EFAULT\n", n);
 	n = read(rd, b, 10);
 	if (n != 10 || memcmp(b, "ABCDEFGHIJ", 10))
-		printf("T12 FAIL: data changed after the failed read (returned %d)\n", n);
+		FAIL("T12 FAIL: data changed after the failed read (returned %d)\n", n);
 	n = write(wr, bad, 10);
 	if (!(n == -1 && errno == EFAULT))
-		printf("T12 FAIL: write(bad pointer) returned %d, expected -1 EFAULT\n", n);
+		FAIL("T12 FAIL: write(bad pointer) returned %d, expected -1 EFAULT\n", n);
 	n = read(rd, b, 16);
 	if (!(n == -1 && errno == EAGAIN))
-		printf("T12 FAIL: the failed write stored %d bytes\n", n);
+		FAIL("T12 FAIL: the failed write stored %d bytes\n", n);
 	close(rd);
 	close(wr);
 }
@@ -326,24 +337,24 @@ static void test_t13(void)
 	p.events = POLLIN | POLLOUT;
 	poll(&p, 1, 0);
 	if (p.revents & POLLIN)
-		printf("T13 FAIL: empty buffer reported readable\n");
+		FAIL("T13 FAIL: empty buffer reported readable\n");
 	if (!(p.revents & POLLOUT))
-		printf("T13 FAIL: empty buffer not reported writable\n");
+		FAIL("T13 FAIL: empty buffer not reported writable\n");
 
 	write(fd, "x", 1);
 	poll(&p, 1, 0);
 	if (!(p.revents & POLLIN))
-		printf("T13 FAIL: buffer with data not reported readable\n");
+		FAIL("T13 FAIL: buffer with data not reported readable\n");
 	if (!(p.revents & POLLOUT))
-		printf("T13 FAIL: buffer with room not reported writable\n");
+		FAIL("T13 FAIL: buffer with room not reported writable\n");
 
 	while (write(fd, "x", 1) == 1)      /* fill until full */
 		;
 	poll(&p, 1, 0);
 	if (!(p.revents & POLLIN))
-		printf("T13 FAIL: full buffer not reported readable\n");
+		FAIL("T13 FAIL: full buffer not reported readable\n");
 	if (p.revents & POLLOUT)
-		printf("T13 FAIL: full buffer reported writable\n");
+		FAIL("T13 FAIL: full buffer reported writable\n");
 
 	while (read(fd, b, sizeof b) > 0)   /* empty it again */
 		;
@@ -357,7 +368,7 @@ static void test_t13(void)
 	p.events = POLLIN;
 	n = poll(&p, 1, 10000);
 	if (n != 1 || !(p.revents & POLLIN))
-		printf("T13 FAIL: poll did not wake up when data arrived (returned %d)\n", n);
+		FAIL("T13 FAIL: poll did not wake up when data arrived (returned %d)\n", n);
 	waitpid(pid, NULL, 0);
 	while (read(fd, b, sizeof b) > 0)
 		;
@@ -371,7 +382,7 @@ static void test_t14(void)
 
 	printf("T14  Cấu trúc: thiết bị là luồng tuần tự (stream), lseek() trả về lỗi ESPIPE\n");
 	if (lseek(fd, 0, SEEK_SET) != -1 || errno != ESPIPE)
-		printf("T14 FAIL: lseek did not return -1 ESPIPE\n");
+		FAIL("T14 FAIL: lseek did not return -1 ESPIPE\n");
 	close(fd);
 }
 
@@ -389,16 +400,16 @@ static void test_t16(void)
 	write(w0, "xyz", 3);
 	n = read(r1, b, 8);
 	if (!(n == -1 && errno == EAGAIN))
-		printf("T16 FAIL: device 1 saw device 0's data (read returned %d)\n", n);
+		FAIL("T16 FAIL: device 1 saw device 0's data (read returned %d)\n", n);
 
 	while (write(w0, "x", 1) == 1)    /* make device 0 full */
 		;
 	n = write(w1, "k", 1);
 	if (n != 1)
-		printf("T16 FAIL: device 1 refused data while device 0 is full (%d)\n", n);
+		FAIL("T16 FAIL: device 1 refused data while device 0 is full (%d)\n", n);
 	n = read(r0, b, 3);
 	if (n != 3 || memcmp(b, "xyz", 3))
-		printf("T16 FAIL: device 0 data damaged (read returned %d)\n", n);
+		FAIL("T16 FAIL: device 0 data damaged (read returned %d)\n", n);
 
 	while (read(r0, b, sizeof b) > 0)
 		;
@@ -493,11 +504,11 @@ static void test_t17(int seconds)
 			got += sh->got[j][i];
 		printf("  letter %c: written %ld, read %ld\n", 'A' + i, sh->written[i], got);
 		if (sh->written[i] != got)
-			printf("T17 FAIL: letter %c lost or duplicated records\n", 'A' + i);
+			FAIL("T17 FAIL: letter %c lost or duplicated records\n", 'A' + i);
 		badtotal += sh->bad[i];
 	}
 	if (badtotal)
-		printf("T17 FAIL: %ld torn or mixed records\n", badtotal);
+		FAIL("T17 FAIL: %ld torn or mixed records\n", badtotal);
 }
 
 int main(int argc, char **argv)
@@ -507,6 +518,9 @@ int main(int argc, char **argv)
 	char b[4096];
 
 	setvbuf(stdout, NULL, _IONBF, 0);
+	fails = mmap(NULL, sizeof *fails, PROT_READ | PROT_WRITE,
+		     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	*fails = 0;
 	if (fd < 0) {
 		printf("cannot open %s - is the module loaded?\n", DEV0);
 		return 1;
@@ -515,22 +529,23 @@ int main(int argc, char **argv)
 		;
 	close(fd);
 
-	test_t01();
-	test_t02();
-	test_t03();
-	test_t04();
-	test_t05();
-	test_t06();
-	test_t07();
-	test_t09();
-	test_t10();
-	test_t11();
-	test_t12();
-	test_t13();
-	test_t14();
-	test_t16();
-	test_t17(seconds);
+	RUN("T01", test_t01(), "đọc 4 byte được \"0123\", rồi 6 byte \"456789\", rồi -1 EAGAIN (byte đã bị xóa)");
+	RUN("T02", test_t02(), "ghi 60 byte; đọc 30 được 30; đọc 1000 được 30 còn lại");
+	RUN("T03", test_t03(), "read ngủ khi buffer rỗng (sau 1 s vẫn chưa xong), được đánh thức và nhận \"hello\"");
+	RUN("T04", test_t04(), "buffer rỗng, không có writer: read trả về 0");
+	RUN("T05", test_t05(), "đọc được 3 byte \"abc\" trước, rồi read trả về 0");
+	RUN("T06", test_t06(), "write 10 byte trả về 10; write 200 byte trả về 64");
+	RUN("T07", test_t07(), "write ngủ khi buffer đầy (sau 1 s vẫn chưa xong), tiếp tục sau khi đọc 64 byte, trả về 64");
+	RUN("T09", test_t09(), "read O_NONBLOCK trên buffer rỗng trả về -1 EAGAIN");
+	RUN("T10", test_t10(), "write O_NONBLOCK trên buffer đầy trả về -1 EAGAIN, không treo");
+	RUN("T11", test_t11(), "read ngủ và write ngủ đều trả về -1 EINTR khi nhận SIGUSR1");
+	RUN("T12", test_t12(), "read/write với con trỏ sai trả về -1 EFAULT; dữ liệu giữ nguyên, không lưu thêm byte nào");
+	RUN("T13", test_t13(), "rỗng: ghi được; có dữ liệu: đọc và ghi được; đầy: chỉ đọc được; poll ngủ rồi thức khi có dữ liệu");
+	RUN("T14", test_t14(), "lseek trả về -1 ESPIPE");
+	RUN("T16", test_t16(), "sbpipe1 không thấy dữ liệu của sbpipe0, vẫn nhận dữ liệu khi sbpipe0 đầy");
+	RUN("T17", test_t17(seconds), "4 writer + 4 reader: số bản ghi ghi = số bản ghi đọc theo từng chữ cái, không có bản ghi bị tách hoặc trộn");
 
-	printf("\nDone\n");
+	printf("SUMMARY: %d FAIL line(s) in total\n", *fails);
+	printf("Now check dmesg for BUG / WARNING / Oops.\n");
 	return 0;
 }
