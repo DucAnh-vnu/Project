@@ -144,7 +144,7 @@ static ssize_t sb_write(struct file *f, const char __user *ubuf, size_t n, loff_
 		mutex_lock(&dev->lock);
 
 		if (sb_free(dev) >= len)
-			break;                      /* lock still held */
+			break;                   
 
 		if (f->f_flags & O_NONBLOCK) {
 			mutex_unlock(&dev->lock);
@@ -156,7 +156,7 @@ static ssize_t sb_write(struct file *f, const char __user *ubuf, size_t n, loff_
 		ret = wait_event_interruptible(dev->wq,
 				dev->capacity - READ_ONCE(dev->count) >= len);
 		if (ret)
-			return ret;                 /* -ERESTARTSYS */
+			return ret;                
 	}
 
 	tail = (dev->head + dev->count) % dev->capacity;
@@ -171,7 +171,7 @@ static ssize_t sb_write(struct file *f, const char __user *ubuf, size_t n, loff_
 
 	mutex_unlock(&dev->lock);
 
-	wake_up_interruptible(&dev->rq);            /* data is available */
+	wake_up_interruptible(&dev->rq);          
 	return len;
 }
 
@@ -200,7 +200,7 @@ static const struct file_operations sb_fops = {
 	.read    = sb_read,
 	.write   = sb_write,
 	.poll    = sb_poll,
-	.llseek  = noop_llseek,           /* with stream_open(): lseek -> ESPIPE */
+	.llseek  = noop_llseek,          
 };
 
 static int __init sb_init(void)
